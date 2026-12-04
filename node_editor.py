@@ -1,19 +1,58 @@
 """init.json node list editor - local web server.
 
 Only uses the Python standard library. Double click "编辑节点.bat" to start:
-cmd.exe runs this file with py -3 (or python) and keeps the console window
-open while the server runs. The browser page opens automatically; closing
-that page stops the server and the cmd window disappears with it.
+cmd.exe runs this file with py -3 (or python) --minimize. The script
+minimizes its console at import time - the earliest moment Python can act -
+so there is no restored phase while the server starts. (To avoid even the
+brief window flash while the interpreter boots, set the shortcut's "Run"
+option to "Minimized" in Windows.) Closing the browser page stops the
+server and the cmd window disappears with it.
 The server binds to 127.0.0.1 only.
 
 Env vars:
   NODE_EDITOR_NO_BROWSER=1  do not open a browser (headless / tests)
   NODE_EDITOR_KEEP_ALIVE=1  keep running even after the page is closed
+  NODE_EDITOR_MINIMIZE=1    same as --minimize (for custom launchers)
 """
 
-import json
 import os
 import sys
+
+CONSOLELESS = False
+CONSOLE_MINIMIZED = False
+
+
+def set_console_minimized(minimized):
+    """Minimize / restore this console window (Windows only).
+
+    "编辑节点.bat" passes --minimize so the cmd window drops to the
+    taskbar as early as Python can act (at import time). No-op when
+    there is no console (pythonw.exe) or on non-Windows; failures never
+    break the server.
+    """
+    global CONSOLE_MINIMIZED
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        # SW_MINIMIZE = 6, SW_RESTORE = 9
+        ctypes.windll.user32.ShowWindow(hwnd, 6 if minimized else 9)
+        CONSOLE_MINIMIZED = bool(minimized)
+    except Exception:
+        pass
+
+
+# Import-time on purpose: before the heavier imports below and long before
+# main() opens the browser, so the window is never seen restored first.
+MINIMIZE_CONSOLE = ("--minimize" in sys.argv[1:]
+                    or os.environ.get("NODE_EDITOR_MINIMIZE") == "1")
+if MINIMIZE_CONSOLE:
+    set_console_minimized(True)
+
+import json
 import threading
 import time
 import traceback
@@ -30,9 +69,6 @@ HEARTBEAT_INTERVAL_NOTE = 3.0   # page sends /api/ping every 3s
 CLOSE_GRACE = 4.0               # wait after /api/bye, in case the page reloads
 HEARTBEAT_TIMEOUT = 90.0        # browser crashed / beacon never arrived
 NO_PAGE_TIMEOUT = 120.0         # browser never opened a page at all
-
-
-CONSOLELESS = False
 
 
 def setup_consoleless():
@@ -58,6 +94,9 @@ def setup_consoleless():
 
 def fatal(message):
     """Report a startup failure on the console, or in a dialog if there is none."""
+    # Startup failed: bring the window back so the bat's "pause" is visible.
+    if CONSOLE_MINIMIZED:
+        set_console_minimized(False)
     try:
         print("[ERROR] " + message, flush=True)
     except Exception:
@@ -353,14 +392,21 @@ def main():
     print("Node editor running at " + url)
     print("Editing: " + INIT_PATH)
     print("Closing the editor page stops this server automatically.")
+    # Minimizing already happened at import time; nothing to do here.
     # NODE_EDITOR_NO_BROWSER=1 is handy for headless / test runs.
     if os.environ.get("NODE_EDITOR_NO_BROWSER") != "1":
         def open_browser():
             try:
-                if not webbrowser.open(url):
-                    print("[WARN] could not open a browser; open %s manually" % url, flush=True)
+                opened = webbrowser.open(url)
             except Exception as e:
                 print("[WARN] could not open a browser: %s" % e, flush=True)
+                opened = False
+            if opened is False:
+                # Nothing will show the page: restore the window so the URL
+                # and the warning are actually visible.
+                print("[WARN] open %s manually" % url, flush=True)
+                if CONSOLE_MINIMIZED:
+                    set_console_minimized(False)
         threading.Timer(0.5, open_browser).start()
     try:
         server.serve_forever()
