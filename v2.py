@@ -276,10 +276,10 @@ def cleanup_database(num_list):
         print('未提供保留的记录列表，删除了 0 条记录')
         return
 
-    # sort 里存的是 序号 * 100,保留列表也得换算成同样的值再比
-    keep_sorts = set(
-        int(n) * SORT_STEP for n in num_list
-    )
+    # 用订阅 id 判断"本轮写过谁",不要用 sort:
+    # sort 是 序号 * 100,这一轮没抓成功的条目库里还是旧格式的
+    # sort(等于序号),拿 sort 去比会把它们误判成垃圾删掉。
+    keep_ids = set(str(int(n)) for n in num_list)
 
     global DB_CONN
 
@@ -297,15 +297,15 @@ def cleanup_database(num_list):
         db_commit(force=True)
 
         rows = DB_CONN.execute(
-            'SELECT rowid, remarks, sort FROM SubItem'
+            'SELECT rowid, id, remarks FROM SubItem'
         ).fetchall()
 
         manual_kept = []
         to_delete = []
 
-        for rowid, remarks, sort in rows:
-            # 本轮抓到的订阅,留着
-            if sort in keep_sorts:
+        for rowid, sub_id, remarks in rows:
+            # 本轮抓到的订阅,留着(不管它 sort 是多少)
+            if str(sub_id) in keep_ids:
                 continue
 
             # 汉字别名 = 用户自己在 v2rayN 里加的,一条都不许删
@@ -326,7 +326,7 @@ def cleanup_database(num_list):
         if not to_delete:
             print(
                 f'没有需要清理的记录（保留 '
-                f'{len(keep_sorts)} 条）'
+                f'{len(keep_ids)} 条）'
             )
             return
 
