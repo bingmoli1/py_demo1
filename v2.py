@@ -31,6 +31,11 @@ DB_CONN = None
 DB_PENDING = 0
 INIT_PATH = None
 
+# v2rayN 订阅的 sort(排序)值 = 别名 * 100。
+# 别名就是备注里写的序号,所以序号 3 的订阅 sort = 300。
+# 每条源之间空出 100 的间隔,以后想手动插一条也用不着重排。
+SORT_STEP = 100
+
 
 def db_commit(force=False):
     """批量提交:攒够 10 条或强制时才 commit"""
@@ -178,6 +183,18 @@ def is_valid_url(url):
     return True
 
 
+def is_manual_remarks(remarks):
+    """
+    备注里有非 ASCII 字符(比如汉字)就当成用户手动改的名字。
+
+    这类订阅:清理时不删、覆盖时也保住原来的名字。
+    """
+    if not remarks:
+        return False
+
+    return any(ord(ch) > 127 for ch in str(remarks))
+
+
 def up_sub_item(url, remarks, id_, convert_target):
     if not is_valid_url(url):
         print(f"跳过非法链接: {url}")
@@ -197,13 +214,9 @@ def up_sub_item(url, remarks, id_, convert_target):
         (remarks, url, id, convertTarget, sort)
         VALUES (?, ?, ?, ?, ?)
     '''
-    args = (
-        str(id_),
-        url,
-        str(id_),
-        convert_target,
-        id_
-    )
+    # 备注(别名)默认写序号;sort 按序号 * 100 写
+    sub_remarks = str(id_)
+    sub_sort = int(sub_remarks) * SORT_STEP
 
     # 连接全程复用;失败时重开一次再试
     for attempt in (1, 2):
@@ -221,7 +234,27 @@ def up_sub_item(url, remarks, id_, convert_target):
                     'PRAGMA synchronous = NORMAL'
                 )
 
-            DB_CONN.execute(sql, args)
+            # 该 id 上已经是用户手动改的汉字名字时,别用序号盖掉它
+            keep_remarks = sub_remarks
+
+            row = DB_CONN.execute(
+                'SELECT remarks FROM SubItem WHERE id = ?',
+                (str(id_),)
+            ).fetchone()
+
+            if row and is_manual_remarks(row[0]):
+                keep_remarks = row[0]
+
+            DB_CONN.execute(
+                sql,
+                (
+                    keep_remarks,
+                    url,
+                    str(id_),
+                    convert_target,
+                    sub_sort
+                )
+            )
 
             global DB_PENDING
             DB_PENDING += 1
@@ -243,12 +276,10 @@ def cleanup_database(num_list):
         print('未提供保留的记录列表，删除了 0 条记录')
         return
 
-    placeholders = ', '.join('?' for _ in num_list)
-
-    delete_sql = f'''
-        DELETE FROM SubItem
-        WHERE sort NOT IN ({placeholders})
-    '''
+    # sort 里存的是 序号 * 100,保留列表也得换算成同样的值再比
+    keep_sorts = set(
+        int(n) * SORT_STEP for n in num_list
+    )
 
     global DB_CONN
 
@@ -265,12 +296,59 @@ def cleanup_database(num_list):
         # 先把攒着的插入提交掉,再执行清理
         db_commit(force=True)
 
-        cursor = DB_CONN.execute(delete_sql, num_list)
+        rows = DB_CONN.execute(
+            'SELECT rowid, remarks, sort FROM SubItem'
+        ).fetchall()
+
+        manual_kept = []
+        to_delete = []
+
+        for rowid, remarks, sort in rows:
+            # 本轮抓到的订阅,留着
+            if sort in keep_sorts:
+                continue
+
+            # 汉字别名 = 用户自己在 v2rayN 里加的,一条都不许删
+            if is_manual_remarks(remarks):
+                manual_kept.append(str(remarks))
+                continue
+
+            to_delete.append(rowid)
+
+        if manual_kept:
+            show = '、'.join(manual_kept[:5])
+
+            if len(manual_kept) > 5:
+                show += f' 等 {len(manual_kept)} 条'
+
+            print(f'跳过手动添加的订阅(汉字别名): {show}')
+
+        if not to_delete:
+            print(
+                f'没有需要清理的记录（保留 '
+                f'{len(keep_sorts)} 条）'
+            )
+            return
+
+        deleted = 0
+
+        # 分批删,别把 SQLite 的参数个数顶爆
+        for start in range(0, len(to_delete), 500):
+            chunk = to_delete[start:start + 500]
+            ph = ', '.join('?' for _ in chunk)
+
+            cursor = DB_CONN.execute(
+                f'DELETE FROM SubItem '
+                f'WHERE rowid IN ({ph})',
+                chunk
+            )
+            deleted += cursor.rowcount
+
         DB_CONN.commit()
 
         print(
             f'删除了不在 {num_list} 中的记录，'
-            f'共 {cursor.rowcount} 条'
+            f'共 {deleted} 条'
         )
     except sqlite3.Error as e:
         print(f'删除错误: {e}')

@@ -5,28 +5,32 @@
             "sel": [
                 ".wp-block-column a",
                 "code"
-            ]
+            ],
+            "err": 0
         },
         {
             "url": "https://wanzhuanmi.com/",
             "sel": [
                 ".excerpt a",
                 ".node-sub-url"
-            ]
+            ],
+            "err": 0
         },
         {
             "url": "https://clashstair.com/",
             "sel": [
                 ".post-title a",
                 ".node-sub-url"
-            ]
+            ],
+            "err": 0
         },
         {
             "url": "https://freenodesub.com/",
             "sel": [
                 ".text-reset",
                 ".node-sub-url"
-            ]
+            ],
+            "err": 0
         },
         {
             "url": "https://cdn.jsdelivr.net/gh/free18/v2ray@main/v.txt"
