@@ -75,7 +75,7 @@
   tbody tr.sel-row{background:var(--primary-soft)}
   tbody tr:last-child td{border-bottom:none}
   .col-chk{width:38px}.col-no{width:48px;color:var(--faint);font-variant-numeric:tabular-nums}
-  .col-mode{width:104px}.col-selector{width:230px}.col-err{width:64px}.col-ops{width:170px}
+  .col-mode{width:104px}.col-selector{width:230px}.col-err{width:64px}.col-ops{width:214px}
   .url-cell{max-width:460px}
   .url-link{color:var(--primary);text-decoration:none;word-break:break-all;display:block}
   .url-link:hover{text-decoration:underline}
@@ -122,6 +122,30 @@
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   .modal-foot{padding:14px 22px;border-top:1px solid var(--line2);display:flex;justify-content:flex-end;gap:9px;background:#fafbfe}
   .hidden{display:none !important}
+
+  /* ---- 查看抓取结果弹窗 ---- */
+  .modal.wide{width:min(880px,100%)}
+  .vhead{margin-bottom:14px}
+  .vhead .vurl-line{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:var(--muted);word-break:break-all;background:#fbfcfe;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  .vhead .vmeta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:9px;font-size:12px;color:var(--muted)}
+  .vnote{border-radius:9px;padding:10px 13px;font-size:12.5px;line-height:1.65;margin-bottom:14px;border:1px solid transparent}
+  .vnote.info{background:var(--primary-soft);border-color:#cfdfff;color:#1e40af}
+  .vnote.warn{background:#fffbeb;border-color:#fde9b8;color:#92400e}
+  .vnote.bad{background:var(--danger-soft);border-color:#fbd5d5;color:var(--danger)}
+  .vtable{width:100%;border-collapse:collapse}
+  .vtable th{text-align:left;font-size:11.5px;font-weight:600;color:var(--muted);background:#fafbfe;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+  .vtable td{padding:9px 8px;border-bottom:1px solid var(--line2);vertical-align:top;font-size:12.5px}
+  .vtable tr:last-child td{border-bottom:none}
+  .vnum{font-variant-numeric:tabular-nums;color:var(--faint);white-space:nowrap;width:56px}
+  .valias{font-weight:600;word-break:break-all;min-width:110px}
+  .vnow{display:block;color:var(--muted);font-weight:400;font-size:11.5px;margin-top:3px}
+  .vlink{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:var(--primary);text-decoration:none;word-break:break-all;display:block;line-height:1.5}
+  .vlink:hover{text-decoration:underline}
+  .vtags{display:flex;gap:5px;margin-top:5px;flex-wrap:wrap}
+  .vt{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:4px;background:#eef2f7;color:#475569}
+  .vt.manual{background:var(--warn-soft);color:var(--warn)}
+  .vt.mixed{background:var(--purple-soft);color:var(--purple)}
+  .vfoot-note{color:var(--faint);font-size:12px}
 
   #toast{position:fixed;right:24px;bottom:24px;z-index:40;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
   .toast{background:#1f2937;color:#fff;padding:10px 16px;border-radius:9px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.18);animation:pop .2s ease-out;max-width:420px}
@@ -213,6 +237,8 @@
       <div><b>自动保存：</b>新增、修改、删除都会立即写入 init.json，不弹确认、不需要手动保存。<b>关闭这个页面后服务和 cmd 窗口会自动退出</b>，下次使用重新双击「编辑节点.bat」（刷新页面不会退出）。注意 <code>v2.exe</code> 运行结束会回写 <code>err</code>，若与页面同时改动，会以当前列表为准覆盖；<code>id</code> 是运行时分配的，不会写入文件。<b>新增的节点一律放在列表第一位（#1）</b>；每次节点数量发生变化（新增 / 删除 / 批量删除）时会按 URL 去重：保留靠前那条（也就是新加的），<b>删掉后面重复的旧条目</b>，提示里会写出被删编号（按新增前的序号）；编辑节点不改变数量，不会触发去重。</div>
     </div>
 
+    <div class="vfoot-note" style="margin:-6px 0 14px 2px">「查看」读的是 <code>v2.exe</code> 运行后生成的 <code>sub_records.json</code>：显示这条链接这一轮抓到的订阅地址、写进 v2rayN 的别名和排序值。刚改完 <code>init.json</code> 还没跑过 <code>v2.exe</code> 时会是空的。</div>
+
     <details class="guide">
       <summary>选择器怎么填？点开看 sel / sel_all 的抓取规则</summary>
       <div class="guide-body">
@@ -267,6 +293,20 @@
     <div class="modal-foot">
       <button class="btn" id="btnCancel">取消</button>
       <button class="btn primary" id="btnSaveNode">确定，立即写入</button>
+    </div>
+  </div>
+</div>
+
+<div class="backdrop" id="viewBackdrop">
+  <div class="modal wide" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h2 id="viewTitle">查看抓取结果</h2>
+      <button class="x" id="btnCloseView" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body" id="viewBody"></div>
+    <div class="modal-foot">
+      <span class="vfoot-note" id="viewMeta" style="margin-right:auto"></span>
+      <button class="btn" id="btnCloseView2">关闭</button>
     </div>
   </div>
 </div>
@@ -397,6 +437,7 @@
         '<td>' + selHtml + '</td>' +
         '<td>' + errHtml + '</td>' +
         '<td><div class="ops">' +
+          '<button class="mini" data-act="view" data-i="' + i + '">查看</button>' +
           '<button class="mini" data-act="edit" data-i="' + i + '">编辑</button>' +
           '<button class="mini red" data-act="del" data-i="' + i + '">删除</button>' +
         '</div></td></tr>';
@@ -496,6 +537,94 @@
     setTimeout(() => $("#fUrl").focus(), 50);
   }
   function closeModal(){ $("#backdrop").classList.remove("show"); editing = null; }
+
+  // ---- 查看：这条源这一轮抓到了哪些订阅链接、写进库里的别名是什么 ----
+  function viewHtml(it, res){
+    const m = modeOf(it);
+    const e = errVal(it);
+    const head = '<div class="vhead">' +
+      '<div class="vurl-line">' + esc(it.url || "") + '</div>' +
+      '<div class="vmeta"><span class="tag ' + m + '">' + modeLabel(m) + '</span>' +
+      (e > 0 ? '<span class="err-num">err ' + e + '</span>' : '') + '</div></div>';
+
+    if (!res.found){
+      return head + '<div class="vnote warn">' +
+        (res.reason === "missing"
+          ? "还没有抓取记录文件（sub_records.json）。<br>运行一次 <b>v2.exe</b> 之后，这里会显示这次运行抓到的订阅链接和写进库里的别名。"
+          : "这条链接还没有抓取记录，运行一次 <b>v2.exe</b> 后再看。") +
+        '</div>';
+    }
+
+    const src = res.source || {};
+    const items = src.items || [];
+    const cur = res.current || null;
+    let note = "";
+
+    if (!src.ok){
+      note = '<div class="vnote bad">本轮没写进库' +
+        (src.error ? '（' + esc(src.error) + '）' : '') + '。' +
+        (items.length
+          ? '下面是上次成功抓到的结果' + (src.items_time ? '（' + esc(src.items_time) + '）' : '') + '，可能已经过期。'
+          : '也没有可显示的历史结果。') +
+        '</div>';
+    } else if (items.length){
+      note = '<div class="vnote info">本轮写入 <b>' + items.length + '</b> 条订阅' +
+        (src.time ? '（' + esc(src.time) + '）' : '') + '。</div>';
+    }
+
+    if (!items.length) return head + note;
+
+    const rows = items.map(x => {
+      const n = String(x.num == null ? "" : x.num);
+      const alias = x.alias == null ? "" : String(x.alias);
+      const manual = !!x.manual || /[^\x00-\x7f]/.test(alias);
+      let now = "";
+      if (cur){
+        const row = cur[n];
+        if (!row) now = '<span class="vnow">库里已经没有这条</span>';
+        else if (String(row.remarks) !== alias)
+          now = '<span class="vnow">库里现在：' + esc(row.remarks) + '</span>';
+      }
+      const url = x.url || "";
+      const link = /^https?:\/\//i.test(url)
+        ? '<a class="vlink" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a>'
+        : '<span class="vlink">' + esc(url) + '</span>';
+      const tags = '<span class="vtags">' +
+        '<span class="vt">sort ' + esc(x.sort == null ? "—" : x.sort) + '</span>' +
+        (x.convertTarget ? '<span class="vt mixed">' + esc(x.convertTarget) + '</span>' : '') +
+        (manual ? '<span class="vt manual">手动别名</span>' : '') +
+        '</span>';
+      return '<tr>' +
+        '<td class="vnum">' + esc(n) + '</td>' +
+        '<td class="valias">' + (alias ? esc(alias) : '<span class="dash">—</span>') + now + '</td>' +
+        '<td>' + link + tags + '</td></tr>';
+    }).join("");
+
+    return head + note +
+      '<table class="vtable"><thead><tr><th>#编号</th><th>保存时的别名</th><th>订阅链接</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+      '<div class="vfoot-note" style="margin-top:10px">' +
+      '别名是写进 v2rayN 备注（remarks）的值；「手动别名」表示库里原来是汉字名字，写入时保留了它。' +
+      '</div>';
+  }
+
+  async function openView(i){
+    const it = doc && doc.select[i];
+    if (!it) return;
+    $("#viewTitle").textContent = "查看 #" + (i+1) + " 抓取结果";
+    $("#viewMeta").textContent = "";
+    $("#viewBody").innerHTML = '<div class="vnote info">正在读取抓取记录…</div>';
+    $("#viewBackdrop").classList.add("show");
+    try{
+      const {status, json} = await api("/api/record?url=" + encodeURIComponent(it.url || ""));
+      if (!json.ok) throw new Error(json.error || ("HTTP " + status));
+      $("#viewBody").innerHTML = viewHtml(it, json);
+      $("#viewMeta").textContent = (json.found && json.time) ? "记录时间 " + json.time : "";
+    }catch(err){
+      $("#viewBody").innerHTML = '<div class="vnote bad">读取失败：' + esc(err.message) + '</div>';
+    }
+  }
+  function closeView(){ $("#viewBackdrop").classList.remove("show"); }
 
   // What each selector line actually does in v2.py.
   function selRole(m, idx, n){
@@ -604,6 +733,9 @@
   $("#btnCloseModal").addEventListener("click", closeModal);
   $("#btnCancel").addEventListener("click", closeModal);
   $("#btnSaveNode").addEventListener("click", saveNode);
+  $("#btnCloseView").addEventListener("click", closeView);
+  $("#btnCloseView2").addEventListener("click", closeView);
+  $("#viewBackdrop").addEventListener("click", e => { if (e.target === $("#viewBackdrop")) closeView(); });
   $("#backdrop").addEventListener("click", e => { if (e.target === $("#backdrop")) closeModal(); });
   $("#radios").addEventListener("change", syncModeUI);
   $("#fSel").addEventListener("input", syncSelGuide);
@@ -631,11 +763,13 @@
     if (!btn) return;
     const act = btn.dataset.act, i = parseInt(btn.dataset.i, 10);
     if (act === "check"){ btn.checked ? selected.add(i) : selected.delete(i); render(); return; }
+    if (act === "view") openView(i);
     if (act === "edit") openModal(i);
     if (act === "del") removeAt([i]);
   });
 
   document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && $("#viewBackdrop").classList.contains("show")){ closeView(); return; }
     if (e.key === "Escape" && $("#backdrop").classList.contains("show")) closeModal();
     if (e.key === "Enter" && $("#backdrop").classList.contains("show") && e.target.id !== "fSel"){
       e.preventDefault(); saveNode();

@@ -18,3 +18,7 @@ node_editor.log
 
 # Windows 快捷方式（启动文件夹里的副本，不是源码）
 *.lnk
+
+# v2.exe 每次运行生成的抓取记录（本地状态，不是源码）
+sub_records.json
+sub_records.json.tmp

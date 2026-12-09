@@ -53,15 +53,18 @@ if MINIMIZE_CONSOLE:
     set_console_minimized(True)
 
 import json
+import sqlite3
 import threading
 import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INIT_PATH = os.path.join(BASE_DIR, "init.json")
 HTML_PATH = os.path.join(BASE_DIR, "node_editor.html")
+RECORD_PATH = os.path.join(BASE_DIR, "sub_records.json")
 MAX_BODY = 5 * 1024 * 1024
 START_PORT = 8765
 
@@ -121,6 +124,46 @@ def file_mtime():
     if not os.path.isfile(INIT_PATH):
         return None
     return os.path.getmtime(INIT_PATH)
+
+
+def read_records():
+    """v2.py 每次运行写的抓取记录;没有就返回 None。"""
+    if not os.path.isfile(RECORD_PATH):
+        return None
+    with open(RECORD_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("抓取记录格式不对")
+    return data
+
+
+def read_current_subitems(db_path, nums):
+    """按编号读 v2rayN 库里这些订阅现在的别名 / 排序(只读打开)。
+
+    打不开(路径失效、库被锁)时返回 None,页面就不显示「库里现在」。
+    """
+    nums = [str(n) for n in nums if str(n).strip()]
+    if not nums or not db_path or not os.path.isfile(db_path):
+        return None
+    uri = "file:%s?mode=ro" % quote(db_path.replace("\\", "/"), safe="/:")
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=1.5)
+    except sqlite3.Error:
+        return None
+    out = {}
+    try:
+        for n in nums:
+            try:
+                row = con.execute(
+                    "SELECT remarks, sort, url FROM SubItem WHERE id = ?", (n,)
+                ).fetchone()
+            except sqlite3.Error:
+                return None
+            if row:
+                out[n] = {"remarks": row[0], "sort": row[1], "url": row[2]}
+    finally:
+        con.close()
+    return out
 
 
 def validate(data):
@@ -316,6 +359,37 @@ class Handler(BaseHTTPRequestHandler):
                 self._ok(data=data, mtime=file_mtime(), path=INIT_PATH)
             except (ValueError, OSError, json.JSONDecodeError) as e:
                 self._fail(500, str(e))
+            return
+        if path == "/api/record":
+            self.touch()
+            query = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            want = (query.get("url") or [""])[0].strip()
+            try:
+                rec = read_records()
+            except (OSError, ValueError, json.JSONDecodeError) as e:
+                self._fail(500, "抓取记录读取失败: %s" % e)
+                return
+            if rec is None:
+                self._ok(found=False, reason="missing", file=RECORD_PATH)
+                return
+            source = None
+            for s in rec.get("sources") or []:
+                if isinstance(s, dict) and (s.get("url") or "").strip() == want:
+                    source = s
+                    break
+            if source is None:
+                self._ok(found=False, reason="not_run", file=RECORD_PATH,
+                         time=rec.get("time"))
+                return
+            nums = [it.get("num") for it in (source.get("items") or [])
+                    if isinstance(it, dict)]
+            self._ok(
+                found=True,
+                source=source,
+                time=source.get("time") or rec.get("time"),
+                db=rec.get("db") or "",
+                current=read_current_subitems(rec.get("db"), nums),
+            )
             return
         self._fail(404, "not found")
 

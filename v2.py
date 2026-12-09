@@ -4,6 +4,7 @@ import re
 import sys
 import json
 import sqlite3
+import time
 
 import psutil
 from playwright.async_api import async_playwright
@@ -31,6 +32,11 @@ DB_CONN = None
 DB_PENDING = 0
 INIT_PATH = None
 
+# 抓取记录:每条源(init.json 里的一行)这一轮抓到了哪些订阅链接、
+# 实际写进 v2rayN 的别名是什么。给 node_editor 的「查看」按钮用。
+RECORD_NAME = 'sub_records.json'
+RUN_RECORD = {}
+
 # v2rayN 订阅的 sort(排序)值 = 别名 * 100。
 # 别名就是备注里写的序号,所以序号 3 的订阅 sort = 300。
 # 每条源之间空出 100 的间隔,以后想手动插一条也用不着重排。
@@ -56,6 +62,9 @@ def add_error_count(cfg):
     """没抓到订阅链接时,给配置对象叠加错误次数"""
     if cfg is None:
         return
+
+    # 抓取记录里标注这一轮失败(有历史结果的,记录文件里会沿用上次)
+    record_failure(cfg.get('url'), '本轮没有抓到订阅链接')
 
     # 本轮刚由成功转为失败的条目单独记下来:
     # 收尾时跳过清库,否则上一轮抓到的订阅会被一并删掉
@@ -195,9 +204,189 @@ def is_manual_remarks(remarks):
     return any(ord(ch) > 127 for ch in str(remarks))
 
 
-def up_sub_item(url, remarks, id_, convert_target):
+def record_key(url):
+    """源链接当记录用的键:去掉首尾空白"""
+    return (url or '').strip()
+
+
+def source_record(url, id_=None):
+    """
+    取(没有就新建)一条源的本轮记录。
+
+    结构: {id, url, ok, error, items}
+
+    items 里存的是这次真正写进 v2rayN 的订阅:
+    {num, alias, url, sort, convertTarget, manual}
+    """
+    key = record_key(url)
+
+    if not key:
+        return None
+
+    rec = RUN_RECORD.get(key)
+
+    if rec is None:
+        rec = {
+            'id': id_,
+            'url': url,
+            'ok': False,
+            'error': '',
+            'items': []
+        }
+        RUN_RECORD[key] = rec
+    elif id_ is not None and not rec.get('id'):
+        rec['id'] = id_
+
+    return rec
+
+
+def record_sub_item(
+    src_url,
+    num,
+    alias,
+    url,
+    convert_target,
+    sort_value
+):
+    """
+    记一条写入成功的订阅。
+
+    alias 是实际写进 remarks 的值:默认是序号,库里原来是汉字(手动订阅)
+    时记的就是那个汉字 —— 这才是「保存时的别名」。
+    """
+    rec = source_record(src_url)
+
+    if rec is None:
+        return
+
+    rec['items'].append({
+        'num': num,
+        'alias': str(alias),
+        'url': url,
+        'sort': sort_value,
+        'convertTarget': convert_target or '',
+        'manual': str(alias) != str(num)
+    })
+
+    rec['ok'] = True
+    rec['error'] = ''
+
+
+def record_failure(src_url, error='抓取失败'):
+    """本轮没写进任何订阅(没抓到 / 链接非法 / v2rayN 没开)"""
+    rec = source_record(src_url)
+
+    if rec is None:
+        return
+
+    # 已经写进去一部分的不算失败,别把成功记录抹掉
+    if rec['items']:
+        return
+
+    rec['ok'] = False
+
+    if not rec['error']:
+        rec['error'] = error
+
+
+def save_run_record():
+    """
+    把本轮结果写到 init.json 旁边的 sub_records.json。
+
+    本轮失败的源沿用上次成功的结果(标注失败原因),这样「查看」里
+    至少还能看到上次抓到的链接,不至于空白。
+    """
+    if not INIT_PATH or select is None:
+        return
+
+    path = os.path.join(
+        os.path.dirname(INIT_PATH), RECORD_NAME
+    )
+
+    old_sources = {}
+
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            old = json.load(f)
+
+        for s in old.get('sources', []):
+            if isinstance(s, dict) and s.get('url'):
+                old_sources[record_key(s['url'])] = s
+    except (OSError, ValueError):
+        old_sources = {}
+
+    now = time.strftime('%Y-%m-%d %H:%M:%S')
+    sources = []
+
+    for idx, cfg in enumerate(
+        select.get('select', []), 1
+    ):
+        url = cfg.get('url') or ''
+        key = record_key(url)
+        rec = RUN_RECORD.get(key)
+        prev = old_sources.get(key) or {}
+
+        if cfg.get('sel_all'):
+            mode = 'sel_all'
+        elif cfg.get('sel'):
+            mode = 'sel'
+        else:
+            mode = 'direct'
+
+        items = (rec or {}).get('items') or []
+
+        # 并发写进来的顺序是乱的,按编号排一下再看
+        items = sorted(
+            items,
+            key=lambda x: x.get('num') or 0
+        )
+
+        entry = {
+            'id': idx,
+            'url': url,
+            'mode': mode,
+            'time': now,
+            'ok': bool(rec and rec['ok']),
+            'error': (rec or {}).get('error') or ''
+        }
+
+        if (rec or {}).get('items'):
+            entry['items'] = items
+            entry['items_time'] = now
+        else:
+            entry['items'] = prev.get('items') or []
+            entry['items_time'] = prev.get('items_time') or ''
+
+        sources.append(entry)
+
+    data = {
+        'time': now,
+        'db': DB_PATH or '',
+        'total': sum(len(s['items']) for s in sources),
+        'sources': sources
+    }
+
+    tmp = path + '.tmp'
+
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        print(
+            f'已保存抓取记录({data["total"]} 条订阅) '
+            f'到 {RECORD_NAME}'
+        )
+    except OSError as e:
+        print(f'保存抓取记录失败: {e}')
+
+
+def up_sub_item(url, remarks, id_, convert_target, src_url=None):
+    # src_url 是 init.json 里这一行的源链接;直接订阅时它等于 url
+    src_url = src_url or url
+
     if not is_valid_url(url):
         print(f"跳过非法链接: {url}")
+        record_failure(src_url, '订阅链接格式非法,没有写入')
         return
 
     if id_ not in not_clean_arr:
@@ -207,6 +396,7 @@ def up_sub_item(url, remarks, id_, convert_target):
 
     if not db_path:
         print('v2rayN 未运行')
+        record_failure(src_url, 'v2rayN 未运行,没有写入')
         return
 
     sql = '''
@@ -256,6 +446,16 @@ def up_sub_item(url, remarks, id_, convert_target):
                 )
             )
 
+            # 记下这条源这次写进去的订阅(编号 + 别名 + 链接)
+            record_sub_item(
+                src_url,
+                id_,
+                keep_remarks,
+                url,
+                convert_target,
+                sub_sort
+            )
+
             global DB_PENDING
             DB_PENDING += 1
             db_commit()
@@ -263,6 +463,9 @@ def up_sub_item(url, remarks, id_, convert_target):
         except sqlite3.Error as e:
             print(f"数据库错误: {e}")
             close_db_conn()
+
+    # 两次都没写进去
+    record_failure(src_url, '数据库写入失败,没有写入')
 
 
 def cleanup_database(num_list):
@@ -591,7 +794,8 @@ class SubGet:
                 url,
                 url,
                 id_,
-                convert_target
+                convert_target,
+                src_url=url
             )
 
             return
@@ -680,7 +884,8 @@ class SubGet:
                         match_url,
                         match_url,
                         num,
-                        convert_target
+                        convert_target,
+                        src_url=url
                     )
 
                 if not match_urls:
@@ -816,7 +1021,8 @@ class SubGet:
                                 match_url,
                                 match_url,
                                 num,
-                                convert_target
+                                convert_target,
+                                src_url=url
                             )
 
                     print(
@@ -1021,7 +1227,11 @@ async def main():
             # 无论成功还是中途异常,都把错误次数落盘
             save_init_json()
 
+            # 先提交并关掉库连接,再记抓取记录(免得记了实际没落库)
             close_db_conn()
+
+            # 抓取记录也给 node_editor 的「查看」留着
+            save_run_record()
 
             await browser.close()
 
