@@ -42,6 +42,13 @@ RUN_RECORD = {}
 # 每条源之间空出 100 的间隔,以后想手动插一条也用不着重排。
 SORT_STEP = 100
 
+# v2rayN 的 SubItem.SubItemType 枚举(ESubItemType):
+# 1 = Group(分组), 2 = Subscription(订阅)。
+# 手动在 v2rayN 里添加的订阅(别名「好」那条)就是这个类型,
+# 不写的话库里是 NULL,编辑窗口的「类型」对不上,
+# 更新全部订阅时也会被 IsSubscription() 过滤掉。
+SUB_ITEM_TYPE_SUBSCRIPTION = 2
+
 
 def db_commit(force=False):
     """批量提交:攒够 10 条或强制时才 commit"""
@@ -123,29 +130,148 @@ def get_running_v2rayn_path():
     return None
 
 
+def saved_db_path():
+    """上次运行记在 sub_records.json 里的 guiNDB.db 路径。
+
+    v2rayN 没开时用它兜底: v2.py 可以退出 v2rayN 后再跑
+    (改工作流默认开关必须趁 v2rayN 没运行, 否则会被它退出时覆盖)。
+    """
+    if INIT_PATH:
+        base = os.path.dirname(INIT_PATH)
+    else:
+        base = os.path.dirname(os.path.abspath(sys.argv[0]))
+
+    path = os.path.join(base, RECORD_NAME)
+
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            db = json.load(f).get('db') or ''
+    except (OSError, ValueError, AttributeError):
+        return None
+
+    if db and os.path.isfile(db):
+        return db
+
+    return None
+
+
 def get_db_path():
     """
     返回 guiNDB.db 路径。
 
-    路径只扫描一次进程并缓存;没找到时保持 None,
-    下次调用重新扫描(v2rayN 可能稍后才启动)。
+    v2rayN 在运行就扫进程拿路径并缓存;没在运行则退回上次记录里
+    的路径(文件还在就用), 这样关掉 v2rayN 也能先跑 v2.py。
     """
     global DB_PATH
 
-    if DB_PATH:
+    if DB_PATH and os.path.isfile(DB_PATH):
         return DB_PATH
 
     command = get_running_v2rayn_path()
 
-    if not command:
-        return None
+    if command:
+        path = os.path.join(
+            command,
+            'guiConfigs',
+            'guiNDB.db'
+        )
+        if os.path.isfile(path):
+            DB_PATH = path
+            return DB_PATH
 
-    DB_PATH = os.path.join(
-        command,
-        'guiConfigs',
-        'guiNDB.db'
+    path = saved_db_path()
+
+    if path:
+        DB_PATH = path
+        return DB_PATH
+
+    return None
+
+
+def workflow_sub_ids(db_path):
+    """库里所有启用中的订阅 Id(工作流面板只列 Enabled 且 Subscription 的)。"""
+    try:
+        con = sqlite3.connect(db_path)
+    except sqlite3.Error:
+        return []
+
+    try:
+        rows = con.execute(
+            'SELECT Id FROM SubItem '
+            'WHERE SubItemType = ? AND Enabled = 1 '
+            'ORDER BY CAST(Sort AS INTEGER) DESC, Id',
+            (SUB_ITEM_TYPE_SUBSCRIPTION,)
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+    return [str(r[0]) for r in rows if r and r[0]]
+
+
+def sync_workflow_sub_ids(db_path):
+    """
+    把库里所有订阅 Id 写进 v2rayN「订阅更新工作流」的开关名单
+    (guiNConfig.json -> SubscriptionWorkflowItem.SubIds), 让这些订阅
+    在工作流面板里默认打开。
+
+    只能在 v2rayN 没运行时改: v2rayN 把配置缓存在内存里, 退出时会
+    用内存里的旧名单整份覆盖 guiNConfig.json, 开着改会被写回去。
+    """
+    if not db_path:
+        return
+
+    if get_running_v2rayn_path():
+        print(
+            'v2rayN 正在运行,跳过更新工作流默认打开名单'
+            '(它是内存缓存,退出时会覆盖配置文件;'
+            '退出 v2rayN 后再跑一次 v2.exe 即可)'
+        )
+        return
+
+    cfg_path = os.path.join(
+        os.path.dirname(db_path), 'guiNConfig.json'
     )
-    return DB_PATH
+
+    if not os.path.isfile(cfg_path):
+        print(f'未找到 {cfg_path},跳过工作流默认打开')
+        return
+
+    ids = workflow_sub_ids(db_path)
+
+    if not ids:
+        return
+
+    try:
+        with open(cfg_path, 'rb') as f:
+            raw = f.read()
+        crlf = b'\r\n' in raw
+        cfg = json.loads(raw.decode('utf-8-sig'))
+        if not isinstance(cfg, dict):
+            return
+
+        wf = cfg.get('SubscriptionWorkflowItem')
+        if not isinstance(wf, dict):
+            wf = {}
+            cfg['SubscriptionWorkflowItem'] = wf
+
+        if wf.get('SubIds') == ids:
+            return
+
+        wf['SubIds'] = ids
+
+        text = json.dumps(cfg, ensure_ascii=False, indent=2)
+        if crlf:
+            text = text.replace('\n', '\r\n')
+
+        tmp = cfg_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8', newline='') as f:
+            f.write(text)
+        os.replace(tmp, cfg_path)
+        print(f'已把 {len(ids)} 条订阅设为工作流默认打开')
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        print(f'更新工作流默认打开名单失败: {e}')
 
 
 def close_db_conn():
@@ -399,10 +525,12 @@ def up_sub_item(url, remarks, id_, convert_target, src_url=None):
         record_failure(src_url, 'v2rayN 未运行,没有写入')
         return
 
+    # 和 v2rayN 手动添加订阅时保存的字段保持一致:
+    # 类型 = Subscription(2),Enabled = 1(否则更新订阅会跳过)
     sql = '''
         INSERT OR REPLACE INTO SubItem
-        (remarks, url, id, convertTarget, sort)
-        VALUES (?, ?, ?, ?, ?)
+        (remarks, url, id, convertTarget, sort, SubItemType, Enabled)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
     '''
     # 备注(别名)默认写序号;sort 按序号 * 100 写
     sub_remarks = str(id_)
@@ -442,7 +570,8 @@ def up_sub_item(url, remarks, id_, convert_target, src_url=None):
                     url,
                     str(id_),
                     convert_target,
-                    sub_sort
+                    sub_sort,
+                    SUB_ITEM_TYPE_SUBSCRIPTION
                 )
             )
 
@@ -1230,6 +1359,13 @@ async def main():
             # 先提交并关掉库连接,再记抓取记录(免得记了实际没落库)
             close_db_conn()
 
+            # 把库里的订阅设为「订阅更新工作流」默认打开
+            # (v2rayN 开着时会被它内存里的旧名单覆盖, 函数里会跳过并提示)
+            try:
+                sync_workflow_sub_ids(DB_PATH or get_db_path())
+            except Exception as e:
+                print(f'更新工作流默认打开名单失败: {e}')
+
             # 抓取记录也给 node_editor 的「查看」留着
             save_run_record()
 
@@ -1238,4 +1374,9 @@ async def main():
 
 if __name__ == '__main__':
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        # 运行结束后控制台窗口停留 10 秒再关闭,方便看日志
+        print('10 秒后关闭窗口', flush=True)
+        time.sleep(10)
